@@ -2,6 +2,8 @@
   <img src="assets/banner.png" alt="DayZ PvE: your own co-op server, at home, in a single command. AI survivors, co-op, protected bases, admin tools" width="100%">
 </p>
 
+<h1 align="center">DayZ dedicated server installer for Ubuntu Linux</h1>
+
 <p align="center">
   <a href="https://github.com/CyberFlooD/dayz-pve-ubuntu/actions/workflows/ci.yml"><img src="https://github.com/CyberFlooD/dayz-pve-ubuntu/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
   <img src="https://img.shields.io/badge/Ubuntu-x86__64-f58a2c?logo=ubuntu&logoColor=white" alt="Ubuntu x86_64">
@@ -10,7 +12,7 @@
 </p>
 
 <p align="center">
-  <b>A private DayZ PvE server with AI survivors, installed on your own Ubuntu machine.</b><br>
+  <b>Set up a private DayZ PvE server with AI survivors on your own Linux machine.</b><br>
   Answer a few questions, get the address and password to send to your friends.
 </p>
 
@@ -102,6 +104,32 @@ flowchart LR
 - [Forward ports on your router](docs/port-forwarding.md), including shared IPv4 (CGNAT)
 - [Customize the game](docs/customize.md): loot, zombies, AI, day and night
 - [Troubleshooting](docs/troubleshooting.md): kicks, mods, admin menu, lag
+
+## FAQ
+
+### How do I host a DayZ server on Linux?
+
+DayZ has a native Linux dedicated server, downloaded with SteamCMD. The command at the top of this page installs it on Ubuntu, configures it and runs it as a systemd service that starts with the machine.
+
+### Which ports does a DayZ server use?
+
+This setup uses UDP 2302 to 2304 for the game and UDP 27016 for Steam queries. [Forward these four ports](docs/port-forwarding.md) on your router so friends can join.
+
+### How much RAM does a DayZ server need?
+
+Plan for 8 GB, or 12 GB with the AI mods. On a real server running this mod set, DayZ alone used about 7.5 GB.
+
+### Can I run it at home or on a VPS?
+
+Both work. At home you need port forwarding and an IPv4 address that is not shared. On a VPS, open the same ports in the provider's firewall and check the memory first: 4 GB is not enough for the AI mods.
+
+### Can Xbox or PlayStation players join?
+
+No. Only players with the Steam version of DayZ on PC can join.
+
+### How do I add more loot, or change the number of zombies?
+
+Run `sudo dayzctl loot` for loot. Zombies and animals are set in `globals.xml`: see [Customize the game](docs/customize.md).
 
 ## Installed mods
 
