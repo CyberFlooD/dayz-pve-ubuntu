@@ -94,6 +94,8 @@ printf 'y\n' | run "$D restore $A" >/dev/null
 check "restore"               'grep -q "Test d.Été" $S/serverDZ.cfg && [ "$(stat -c %U $M)" = dayz ]'
 run "bash $ROOT/install.sh" > "$T/out"
 check "safe reinstall" 'grep -q "nothing changed" "$T/out" && grep -q "Test d.Été" $S/serverDZ.cfg'
+run "$D isolate on" > "$T/out"
+check "network isolation" 'grep -q "cannot reach your local network" "$T/out" && nft -c -f /etc/dayz-isolation.nft'
 run "$D info" >/dev/null; run "$D status" >/dev/null
 if run "$D admin 123" >/dev/null; then echo "FAIL invalid admin accepted"; exit 1; fi
 echo "All tests passed."

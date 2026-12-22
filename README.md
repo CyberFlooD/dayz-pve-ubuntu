@@ -66,7 +66,7 @@ Players need DayZ **on Steam**. Consoles and the Microsoft Store version cannot 
 - 🎒 **Loot your way**: more weapons or food, without editing 10,000 lines of XML
 - 🛠️ **In-game admin menu**: teleport, healing, items, weather
 - 💾 **Nightly backups** at 5 AM, kept for 14 days
-- 🔒 **Isolated server**: DayZ runs under an account without `sudo`, and SSH stays limited to your local network
+- 🔒 **Isolated server**: DayZ runs without `sudo` and cannot reach the other devices on your network
 
 ## Manage your server
 
@@ -80,6 +80,7 @@ The installer adds the `dayzctl` command:
 | `sudo dayzctl mods` | Install the AI survivors and admin tools |
 | `sudo dayzctl loot` | Set the amount of loot by category |
 | `sudo dayzctl admin STEAMID64` | Grant in-game admin rights |
+| `sudo dayzctl isolate on` or `off` | Keep DayZ out of your local network (on by default) |
 | `sudo dayzctl start`, `stop`, `restart` | Start, stop, restart |
 | `sudo dayzctl logs` | Follow the live log |
 | `sudo dayzctl backup` | Back up now |
@@ -123,6 +124,10 @@ Plan for 8 GB, or 12 GB with the AI mods. On a real server running this mod set,
 
 Both work. At home you need port forwarding and an IPv4 address that is not shared. On a VPS, open the same ports in the provider's firewall and check the memory first: 4 GB is not enough for the AI mods.
 
+### Is it safe to host a DayZ server at home?
+
+No server exposed to the Internet is risk-free. This setup opens four UDP ports only, runs the game without `sudo` and blocks it from your local network. Keep Ubuntu, the game and the mods up to date, and do not store anything sensitive on the machine.
+
 ### Can Xbox or PlayStation players join?
 
 No. Only players with the Steam version of DayZ on PC can join.
@@ -144,6 +149,8 @@ They are downloaded from the Steam Workshop with your own account and never redi
 ## Security
 
 - SteamCMD itself asks for your Steam password. The script never reads or stores it. SteamCMD does keep a session on the machine, inside the `dayz` account.
+- The `dayz` account cannot start a connection to your local network. If a game or mod flaw is ever exploited, this makes it much harder to reach your other devices. An attacker who gains `root` could remove the rule, so a separate VLAN remains the stronger option.
+- SSH is limited to your local network when the script enables the firewall.
 - If `ufw` is inactive, the script lists the listening ports and asks before enabling it.
 - Never forward SSH (22) or Cockpit (9090) on your router.
 

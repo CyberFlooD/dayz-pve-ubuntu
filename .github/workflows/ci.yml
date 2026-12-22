@@ -7,7 +7,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y nftables
       - name: ShellCheck
-        run: shellcheck -S warning install.sh dayzctl tests/simulate.sh
+        run: shellcheck -S warning install.sh dayzctl tests/simulate.sh tests/isolation.sh
       - name: Full simulated journey
         run: sudo CI=true bash tests/simulate.sh
+      - name: Network isolation on a virtual network
+        run: sudo CI=true bash tests/isolation.sh

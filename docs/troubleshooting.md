@@ -29,6 +29,14 @@ To find your SteamID64 in Steam, click your display name, then *Account details*
 
 Cockpit thinks it is offline when NetworkManager does not manage the network. Install packages from the command line with `sudo apt install`.
 
+## A mod needs a service on the local network
+
+DayZ cannot reach your local network by default. If a mod needs a local database, for example, you can turn the isolation off:
+
+```bash
+sudo dayzctl isolate off
+```
+
 ## Run without mods
 
 ```bash
@@ -42,7 +50,8 @@ sudo dayzctl start
 This permanently deletes the server, backups included:
 
 ```bash
-sudo systemctl disable --now dayz
+sudo systemctl disable --now dayz dayz-isolation
+sudo rm -f /etc/dayz-isolation.nft /etc/systemd/system/dayz-isolation.service
 sudo rm -f /etc/systemd/system/dayz.service /etc/cron.d/dayz-backup /usr/local/sbin/dayzctl
 sudo systemctl daemon-reload
 sudo deluser --remove-home dayz

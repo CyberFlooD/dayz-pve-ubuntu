@@ -3,7 +3,7 @@
 # https://github.com/CyberFlooD/dayz-pve-ubuntu - MIT License
 set -euo pipefail
 
-VERSION=1.0.0
+VERSION=1.1.0
 H=/home/dayz
 S=$H/server
 STEAM=$H/steamcmd/steamcmd.sh
@@ -189,6 +189,7 @@ cmd_status() {
   installed
   say "Status"
   if systemctl is-active --quiet dayz; then ok "Service running"; else warn "Service stopped"; fi
+  if systemctl is-active --quiet dayz-isolation; then ok "Isolated from the local network"; else warn "Not isolated. Run: sudo dayzctl isolate"; fi
   if query; then ok "Server answers locally"; else warn "Server does not answer (it may still be starting)"; fi
   systemctl show dayz -p NRestarts -p ActiveEnterTimestamp || true
   ldd "$S/DayZServer" 2>/dev/null | grep "not found" || true
@@ -220,6 +221,48 @@ setup_firewall() {
   fi
   [ "$active" -eq 1 ] || ufw --force enable
   ok "DayZ ports open"
+}
+
+# The dayz account may answer players, but never start a connection to the local network.
+setup_isolation() {
+  say "Network isolation"
+  local dns ip
+  dns=$(awk '$1=="nameserver" && $2 ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {print $2}' /etc/resolv.conf)
+  {
+    echo 'table inet dayz_isolation'
+    echo 'delete table inet dayz_isolation'
+    echo 'table inet dayz_isolation {'
+    echo '  chain output {'
+    echo '    type filter hook output priority 0; policy accept;'
+    echo '    oifname "lo" accept'
+    for ip in $dns; do echo "    meta skuid \"dayz\" ip daddr $ip meta l4proto { tcp, udp } th dport 53 accept"; done
+    echo '    meta skuid "dayz" ct state new ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } counter drop'
+    echo '    meta skuid "dayz" ct state new meta nfproto ipv6 counter drop'
+    echo '  }'
+    echo '}'
+  } > /etc/dayz-isolation.nft
+  cat > /etc/systemd/system/dayz-isolation.service <<'EOF'
+[Unit]
+Description=Keep the DayZ account out of the local network
+After=ufw.service
+Before=dayz.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/dayz-isolation.nft
+ExecStop=-/usr/sbin/nft delete table inet dayz_isolation
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  if /usr/sbin/nft -c -f /etc/dayz-isolation.nft && systemctl enable dayz-isolation && systemctl restart dayz-isolation; then
+    ok "DayZ cannot reach your local network"
+  else
+    warn "Isolation could not be enabled. DayZ works, but it can reach your local network."
+    return 1
+  fi
 }
 
 setup_service() {
@@ -279,7 +322,7 @@ cmd_install() {
   say "Packages"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y openssh-server ufw lib32gcc-s1 curl ca-certificates openssl python3 cron
+  apt-get install -y openssh-server ufw lib32gcc-s1 curl ca-certificates openssl python3 cron nftables
   if [ "$cockpit" -eq 1 ]; then
     apt-get install -y cockpit || warn "Cockpit not installed, DayZ is unaffected."
     apt-get install -y cockpit-files || warn "cockpit-files not available."
@@ -317,6 +360,7 @@ EOF
   as_dayz touch "$S/.configure"
   ok "Server configured"
   setup_firewall
+  setup_isolation || true
 
   say "Starting"
   systemctl restart dayz
@@ -450,6 +494,21 @@ cmd_admin() {
   ok "Admin rights granted. In game: End, then Y."
 }
 
+cmd_isolate() {
+  installed
+  case "${1:-on}" in
+    on)
+      command -v nft >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y nftables
+      setup_isolation || die "Isolation is not active."
+      ;;
+    off)
+      systemctl disable --now dayz-isolation
+      warn "Isolation disabled: DayZ can reach your local network."
+      ;;
+    *) die "Usage: sudo dayzctl isolate [on|off]" ;;
+  esac
+}
+
 cmd_backup() {
   installed
   install -d -m 700 "$BACKUPS"
@@ -530,6 +589,7 @@ usage() {
   ${ORG}mods${R}               AI survivors and admin tools
   ${ORG}loot${R}               More or less loot, by category
   ${ORG}admin${R} STEAMID64    Grant in-game admin rights
+  ${ORG}isolate${R} [on|off]   Keep DayZ out of your local network (on by default)
   ${ORG}start | stop | restart | logs${R}
   ${ORG}backup${R}             Back up now (automatic every night at 5 AM)
   ${ORG}restore${R} FILE       Go back to a backup
@@ -544,7 +604,7 @@ main() {
   shift
   case "$c" in
     install|config|mods|loot|info|status|backup|update) "cmd_$c" ;;
-    admin|restore) "cmd_$c" "${1:-}" ;;
+    admin|restore|isolate) "cmd_$c" "${1:-}" ;;
     start|stop|restart) installed; systemctl "$c" dayz; ok "dayz: $c" ;;
     logs) installed; journalctl -u dayz -n 50 -f ;;
     *) usage; die "Unknown command: $c" ;;
