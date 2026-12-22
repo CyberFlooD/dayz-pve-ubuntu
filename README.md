@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/CyberFlooD/dayz-pve-ubuntu/actions/workflows/ci.yml"><img src="https://github.com/CyberFlooD/dayz-pve-ubuntu/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Ubuntu-x86__64-f58a2c?logo=ubuntu&logoColor=white" alt="Ubuntu x86_64">
+  <img src="https://img.shields.io/badge/tested%20on-Ubuntu%2022.04%20%7C%2026-f58a2c?logo=ubuntu&logoColor=white" alt="Tested on Ubuntu 22.04 and 26">
   <img src="https://img.shields.io/badge/DayZ-Steam-15292a?logo=steam&logoColor=white" alt="DayZ on Steam">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7fd08a" alt="MIT license"></a>
 </p>
@@ -52,10 +52,12 @@ curl -fsSL https://raw.githubusercontent.com/CyberFlooD/dayz-pve-ubuntu/v1.1.0/i
 
 | | Minimum | Recommended with AI |
 |---|---|---|
-| **System** | Recent Ubuntu, 64-bit Intel or AMD CPU | Ubuntu 26 |
+| **System** | Ubuntu 22.04, 64-bit Intel or AMD CPU | Ubuntu 26 |
 | **Memory** | 8 GB | 12 GB |
 | **Free disk space** | 25 GB | 60 GB |
 | **Steam account** | that owns DayZ | same |
+
+Tested with real installs on Ubuntu 22.04 and Ubuntu 26.
 
 Players need DayZ **on Steam**. Consoles and the Microsoft Store version cannot join this server.
 
