@@ -1,0 +1,554 @@
+#!/bin/bash
+# dayzctl : install and manage a DayZ PvE server on Ubuntu.
+# https://github.com/CyberFlooD/dayz-pve-ubuntu - MIT License
+set -euo pipefail
+
+VERSION=1.0.0
+H=/home/dayz
+S=$H/server
+STEAM=$H/steamcmd/steamcmd.sh
+MISSION=$S/mpmissions/dayzOffline.chernarusplus
+BACKUPS=/var/backups/dayz
+MODS_LIST="1559212036:@CF 2545327648:@Dabs 1564026768:@COT 2291785308:@ExpCore 2792982069:@ExpAI"
+MODS_LINE="@CF;@Dabs;@COT;@ExpCore;@ExpAI"
+
+# ---------------------------------------------------------------- Output
+if [ -t 1 ]; then
+  R=$'\e[0m' B=$'\e[1m' D=$'\e[2m' RED=$'\e[31m' GRN=$'\e[32m' YLW=$'\e[33m' ORG=$'\e[38;5;208m'
+else
+  R='' B='' D='' RED='' GRN='' YLW='' ORG=''
+fi
+say()  { printf '\n%s▌ %s%s\n' "$ORG$B" "$*" "$R"; }
+ok()   { printf '  %s✔%s %s\n' "$GRN" "$R" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YLW" "$R" "$*"; }
+die()  { printf '\n%s✘ %s%s\n' "$RED$B" "$*" "$R" >&2; exit 1; }
+
+banner() {
+  printf '%s' "$ORG$B"
+  cat <<'EOF'
+
+   ____              _____   ____        _____
+  |  _ \  __ _ _   _|__  /  |  _ \__   _| ____|
+  | | | |/ _` | | | | / /   | |_) \ \ / /  _|
+  | |_| | (_| | |_| |/ /_   |  __/ \ V /| |___
+  |____/ \__,_|\__, /____|  |_|     \_/ |_____|
+               |___/
+EOF
+  printf '%s  %sPrivate co-op server, AI survivors, Ubuntu. v%s%s\n' "$R" "$D" "$VERSION" "$R"
+}
+
+# ---------------------------------------------------------------- Helpers
+as_dayz()   { ( cd "$H" && runuser -u dayz -- env HOME="$H" "$@" ); }
+installed() { [ -e "$S/.configure" ] || die "Server not installed. Run: sudo dayzctl install"; }
+has_mods()  { grep -q '^MODS=".*@ExpAI' "$S/start.sh" 2>/dev/null; }
+cfg_get()   { sed -nE "s/^\s*$1\s*=\s*\"?([^\";]*)\"?\s*;.*/\1/p" "$S/serverDZ.cfg" 2>/dev/null | head -1 || true; }
+
+ask_num() { # question, default, min, max -> REP
+  while true; do
+    read -rp "  $1 [$2]: " REP </dev/tty; REP=${REP:-$2}
+    if [[ "$REP" =~ ^[0-9]{1,3}$ ]] && [ "$REP" -ge "$3" ] && [ "$REP" -le "$4" ]; then return 0; fi
+    warn "Enter a number from $3 to $4."
+  done
+}
+
+ask_yes() { # question -> 0 if yes
+  local r
+  while true; do
+    read -rp "  $1 (y/n): " r </dev/tty
+    case "$r" in [yYoO]*) return 0 ;; [nN]*) return 1 ;; esac
+  done
+}
+
+ask_login() { # -> LOGIN
+  local def=""
+  [ -r "$H/.steam_login" ] && def=$(cat "$H/.steam_login")
+  while true; do
+    read -rp "  Steam account that owns DayZ (login name, not display name)${def:+ [$def]}: " LOGIN </dev/tty
+    LOGIN=${LOGIN:-$def}
+    [[ "$LOGIN" =~ ^[A-Za-z0-9_]+$ ]] && break
+    warn "Required: letters, digits and _ only."
+  done
+}
+
+ask_config() { # -> NAME, MAX, PASS
+  local def
+  def=$(cfg_get hostname); def=${def:-My DayZ co-op server}
+  while true; do
+    read -rp "  Server name [$def]: " NAME </dev/tty; NAME=${NAME:-$def}
+    [[ "$NAME" != *[\"\\\;]* && ${#NAME} -le 100 ]] && break
+    warn "No quotes, semicolons or backslashes, 100 characters max."
+  done
+  def=$(cfg_get maxPlayers); ask_num "Maximum players (1-60)" "${def:-10}" 1 60; MAX=$REP
+  def=$(cfg_get password); def=${def:-$(openssl rand -hex 4)}
+  while true; do
+    read -rp "  Password for your friends [$def]: " PASS </dev/tty; PASS=${PASS:-$def}
+    [[ "$PASS" =~ ^[A-Za-z0-9_-]{4,40}$ ]] && break
+    warn "4 to 40 characters: plain letters, digits, _ and -."
+  done
+}
+
+write_config() { # key value key value...
+  as_dayz python3 - "$@" <<'PY'
+import re, sys
+f = "/home/dayz/server/serverDZ.cfg"
+a = sys.argv[1:]
+v = dict(zip(a[::2], a[1::2]))
+for k in ("hostname", "password", "passwordAdmin"):
+    if k in v:
+        v[k] = f'"{v[k]}"'
+with open(f, encoding="utf-8", errors="surrogateescape") as h:
+    lines = h.readlines()
+pattern = re.compile(r"^\s*(" + "|".join(v) + r")\s*=")
+rest = [l for l in lines if not pattern.match(l)]
+with open(f, "w", encoding="utf-8", errors="surrogateescape") as h:
+    h.writelines(f"{k} = {x};\n" for k, x in v.items())
+    h.writelines(rest)
+PY
+}
+
+steam_dl() { # SteamCMD arguments
+  echo "  Steam may ask for your password and Steam Guard code."
+  as_dayz "$STEAM" +force_install_dir "$S" +login "$LOGIN" "$@" +quit </dev/tty || true
+}
+
+query() { # address -> 0 if the server answers
+  python3 - "${1:-127.0.0.1}" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5)
+try:
+    s.sendto(b"\xff\xff\xff\xffTSource Engine Query\x00", (sys.argv[1], 27016))
+    s.recvfrom(4096)
+except OSError:
+    sys.exit(1)
+PY
+}
+
+wait_server() {
+  echo "  Starting the server (up to 10 minutes)..."
+  local _
+  for _ in $(seq 60); do
+    if query; then ok "Server is up."; return 0; fi
+    sleep 5
+  done
+  warn "No answer yet. Last log lines:"
+  journalctl -u dayz -n 30 --no-pager || true
+  return 1
+}
+
+write_admin() { # SteamID64 or GUID
+  local d=$S/profiles/PermissionsFramework/Players
+  as_dayz mkdir -p "$d"
+  echo '{"Roles":["admin"]}' | as_dayz tee "$d/$1.json" >/dev/null
+}
+
+copy_keys() {
+  as_dayz bash -c 'mkdir -p ~/server/keys; find ~/server/steamapps/workshop/content/221100 -iname "*.bikey" -exec cp {} ~/server/keys/ \;'
+}
+
+tune_gameplay() {
+  as_dayz python3 - "$MISSION/cfggameplay.json" <<'PY'
+import json, os, shutil, sys
+f = sys.argv[1]
+if not os.path.exists(f + ".orig"):
+    shutil.copy(f, f + ".orig")
+with open(f, encoding="utf-8-sig") as h:
+    d = json.load(h)
+g = d.setdefault("GeneralData", {})
+g["disableBaseDamage"] = True
+g["disableContainerDamage"] = True
+d.setdefault("PlayerData", {}).setdefault("StaminaData", {})["staminaWeightLimitThreshold"] = 12000.0
+with open(f, "w", encoding="utf-8") as h:
+    json.dump(d, h, indent=4)
+PY
+}
+
+# ---------------------------------------------------------------- Commands
+cmd_info() {
+  installed
+  local pub; pub=$(curl -4fsS --max-time 10 https://api.ipify.org 2>/dev/null || echo "unknown")
+  printf '\n%s' "$ORG"
+  echo "  ══════════════════════════════════════════════"
+  printf '%s' "$R"
+  echo "   ${B}SEND THIS TO YOUR FRIENDS${R}"
+  echo "   Name     : $(cfg_get hostname)"
+  echo "   Address  : $pub"
+  echo "   Port     : 2302"
+  echo "   Password : ${GRN}${B}$(cfg_get password)${R}"
+  echo "  ${D}──────────────────────────────────────────────${R}"
+  echo "   From home   : $(hostname -I | awk '{print $1}'), port 2302"
+  echo "   Max players : $(cfg_get maxPlayers)"
+  if has_mods; then echo "   Mods        : AI and admin tools"; else echo "   Mods        : none"; fi
+  printf '%s' "$ORG"
+  echo "  ══════════════════════════════════════════════"
+  printf '%s' "$R"
+  echo "  Internet access: forward UDP 2302, 2303, 2304 and 27016 on your router."
+}
+
+cmd_status() {
+  installed
+  say "Status"
+  if systemctl is-active --quiet dayz; then ok "Service running"; else warn "Service stopped"; fi
+  if query; then ok "Server answers locally"; else warn "Server does not answer (it may still be starting)"; fi
+  systemctl show dayz -p NRestarts -p ActiveEnterTimestamp || true
+  ldd "$S/DayZServer" 2>/dev/null | grep "not found" || true
+  free -h
+  df -h "$S"
+}
+
+setup_firewall() {
+  say "Firewall"
+  local iface lan p ports active=0
+  iface=$(ip -4 route show default | awk '{print $5; exit}')
+  lan=$(ip -4 route show dev "$iface" scope link | awk '$1 ~ /\// && $1 !~ /^169\.254/ {print $1; exit}')
+  [ -n "$lan" ] || { warn "Local network not found: firewall left unchanged."; return 0; }
+  [[ "$(LC_ALL=C ufw status)" == "Status: active"* ]] && active=1
+  if [ "$active" -eq 0 ]; then
+    echo "  ufw is inactive. Enabling it closes every port except DayZ, and SSH from $lan."
+    echo "  TCP ports currently listening:"
+    (ss -Hltn 2>/dev/null || true) | awk '{print "    " $4}' | sort -u
+    ask_yes "Enable the firewall?" || { warn "Firewall not enabled."; return 0; }
+    ports=$( (/usr/sbin/sshd -T 2>/dev/null || true) | awk '$1=="port"{print $2}' | sort -u)
+    for p in ${ports:-22}; do ufw allow from "$lan" to any port "$p" proto tcp; done
+    ufw default deny incoming
+    ufw default allow outgoing
+  fi
+  ufw allow 2302:2304/udp
+  ufw allow 27016/udp
+  if systemctl cat cockpit.socket >/dev/null 2>&1; then
+    ufw allow from "$lan" to any port 9090 proto tcp
+  fi
+  [ "$active" -eq 1 ] || ufw --force enable
+  ok "DayZ ports open"
+}
+
+setup_service() {
+  cat > /etc/systemd/system/dayz.service <<'EOF'
+[Unit]
+Description=DayZ server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=dayz
+WorkingDirectory=/home/dayz/server
+ExecStart=/home/dayz/server/start.sh
+Restart=always
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=90
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  echo '0 5 * * * root /usr/local/sbin/dayzctl backup >/dev/null' > /etc/cron.d/dayz-backup
+  systemctl daemon-reload
+  systemctl enable dayz
+}
+
+cmd_install() {
+  banner
+  [ "$(uname -m)" = x86_64 ] || die "Unsupported CPU: $(uname -m)"
+  if [ -e "$S/.configure" ]; then
+    ok "A server is already installed: nothing changed, dayzctl is ready."
+    usage
+    return 0
+  fi
+  [ ! -e "$S/start.sh" ] || die "$S already contains a server: nothing changed."
+  local free ram admin_id cockpit=0
+  free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+  [ "$free" -ge 25 ] || die "Only ${free} GB free, at least 25 GB required."
+  ram=$(awk '/MemTotal/ {printf "%d", $2/1024/1024 + 0.5}' /proc/meminfo)
+
+  say "Your answers"
+  [ "$ram" -ge 10 ] || warn "${ram} GB of RAM: tight for the AI mods (12 GB recommended)."
+  ask_config
+  ask_login
+  while true; do
+    read -rp "  Your SteamID64 to be an in-game admin (Enter = later): " admin_id </dev/tty
+    [[ -z "$admin_id" || "$admin_id" =~ ^7656[0-9]{13}$ ]] && break
+    warn "17 digits starting with 7656."
+  done
+  if ! systemctl cat cockpit.socket >/dev/null 2>&1; then
+    ask_yes "Install Cockpit, the web admin interface?" && cockpit=1
+  fi
+
+  say "Packages"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y openssh-server ufw lib32gcc-s1 curl ca-certificates openssl python3 cron
+  if [ "$cockpit" -eq 1 ]; then
+    apt-get install -y cockpit || warn "Cockpit not installed, DayZ is unaffected."
+    apt-get install -y cockpit-files || warn "cockpit-files not available."
+  fi
+  systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+
+  say "Downloading DayZ"
+  id dayz >/dev/null 2>&1 || adduser --disabled-password --gecos "" dayz
+  install -d -o dayz -g dayz "$H/steamcmd" "$S"
+  if [ ! -x "$STEAM" ]; then
+    as_dayz bash -c 'set -o pipefail; curl -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar xz -C ~/steamcmd'
+  fi
+  as_dayz bash -c 'umask 077; echo "$1" > ~/.steam_login' _ "$LOGIN"
+  steam_dl +app_update 223350 validate
+  [ -e "$S/DayZServer" ] || die "DayZ was not downloaded. Check the Steam account and try again."
+
+  say "Configuration"
+  as_dayz bash -s <<'EOF'
+set -euo pipefail
+cd ~/server
+cp serverDZ.cfg serverDZ.cfg.orig
+chmod 600 serverDZ.cfg serverDZ.cfg.orig
+cat > start.sh <<'RUN'
+#!/bin/bash
+cd /home/dayz/server || exit 1
+MODS=""
+exec ./DayZServer -config=serverDZ.cfg -port=2302 -BEpath=battleye -profiles=profiles "-mod=$MODS" -dologs -adminlog -freezecheck
+RUN
+chmod 700 start.sh
+EOF
+  write_config hostname "$NAME" password "$PASS" passwordAdmin "$(openssl rand -hex 16)" maxPlayers "$MAX" \
+    verifySignatures 2 serverTimeAcceleration 4 serverNightTimeAcceleration 4 steamQueryPort 27016 enableCfgGameplayFile 1
+  [ -z "$admin_id" ] || write_admin "$admin_id"
+  setup_service
+  as_dayz touch "$S/.configure"
+  ok "Server configured"
+  setup_firewall
+
+  say "Starting"
+  systemctl restart dayz
+  wait_server || true
+  cmd_info
+  echo
+  echo "  ${B}PAUSE.${R} Check now that you can join the game, then answer."
+  if ask_yes "Install the AI survivors and admin tools?"; then
+    cmd_mods
+  else
+    echo "  Later: sudo dayzctl mods"
+  fi
+}
+
+cmd_config() {
+  installed
+  say "Settings (Enter = keep the current value)"
+  local day night view def
+  ask_config
+  def=$(cfg_get serverTimeAcceleration); ask_num "Time speed, 1 = real time (1-24)" "${def:-4}" 1 24; day=$REP
+  def=$(cfg_get serverNightTimeAcceleration); ask_num "Extra night acceleration (1-24)" "${def:-4}" 1 24; night=$REP
+  if ask_yes "Allow third-person view?"; then view=0; else view=1; fi
+  write_config hostname "$NAME" password "$PASS" maxPlayers "$MAX" \
+    serverTimeAcceleration "$day" serverNightTimeAcceleration "$night" disable3rdPerson "$view"
+  systemctl restart dayz
+  wait_server || true
+  cmd_info
+}
+
+mods_args() { # -> ARGS
+  local p
+  ARGS=()
+  for p in $MODS_LIST; do ARGS+=(+workshop_download_item 221100 "${p%%:*}"); done
+}
+
+cmd_mods() {
+  installed
+  say "PvE mods"
+  [ -n "${LOGIN:-}" ] || ask_login
+  systemctl stop dayz
+  mods_args
+  steam_dl "${ARGS[@]}"
+  local p f="" missing=0 _ w=$S/steamapps/workshop/content/221100
+  for p in $MODS_LIST; do
+    [ -d "$w/${p%%:*}" ] || { warn "Missing: ${p##*:}"; missing=1; }
+  done
+  if [ "$missing" -ne 0 ]; then
+    systemctl start dayz
+    die "Incomplete mods: the server restarts as before. Retry: sudo dayzctl mods"
+  fi
+  for p in $MODS_LIST; do as_dayz ln -sfn "$w/${p%%:*}" "$S/${p##*:}"; done
+  copy_keys
+  tune_gameplay
+  as_dayz sed -i "s/^MODS=.*/MODS=\"$MODS_LINE\"/" "$S/start.sh"
+  systemctl start dayz
+  echo "  Generating AI settings (up to 10 minutes)..."
+  for _ in $(seq 120); do
+    f=$(find "$S/profiles" "$MISSION" -name AISettings.json -print -quit 2>/dev/null || true)
+    [ -n "$f" ] && break
+    sleep 5
+  done
+  [ -n "$f" ] || die "The AI mod did not start. See: sudo dayzctl logs"
+  wait_server || true
+  systemctl stop dayz
+  as_dayz python3 - "$f" <<'PY'
+import json, os, shutil, sys
+f = sys.argv[1]
+if not os.path.exists(f + ".orig"):
+    shutil.copy(f, f + ".orig")
+with open(f, encoding="utf-8-sig") as h:
+    d = json.load(h)
+for k, v in (("AccuracyMin", 0.2), ("AccuracyMax", 0.5)):
+    if k in d:
+        d[k] = v
+with open(f, "w", encoding="utf-8") as h:
+    json.dump(d, h, indent=4)
+PY
+  systemctl start dayz
+  wait_server || true
+  ok "AI survivors active. In-game admin menu: End, then Y."
+  cmd_info
+}
+
+cmd_loot() {
+  installed
+  say "Loot amount (1 = normal, 1.5 = +50%, 2 = double, 5 max)"
+  local c label m args=()
+  for c in weapons:"Weapons, ammo, attachments" food:"Food and drinks" tools:"Tools and medical" \
+           containers:"Bags and storage" clothes:"Clothes" vehiclesparts:"Vehicle parts"; do
+    label=${c#*:}
+    while true; do
+      read -rp "  $label [1]: " m </dev/tty; m=${m:-1}; m=${m/,/.}
+      [[ "$m" =~ ^([0-4](\.[0-9]{1,2})?|5)$ ]] && [[ ! "$m" =~ ^0(\.0+)?$ ]] && break
+      warn "A number between 0.1 and 5."
+    done
+    args+=("${c%%:*}" "$m")
+  done
+  systemctl stop dayz
+  as_dayz python3 - "$MISSION/db/types.xml" "${args[@]}" <<'PY'
+import os, shutil, sys, xml.etree.ElementTree as ET
+f, a = sys.argv[1], sys.argv[2:]
+mult = {k: float(v) for k, v in zip(a[::2], a[1::2])}
+if not os.path.exists(f + ".orig"):
+    shutil.copy(f, f + ".orig")
+t = ET.parse(f + ".orig")
+n = 0
+for x in t.getroot().findall("type"):
+    c = x.find("category")
+    m = mult.get(c.get("name"), 1) if c is not None else 1
+    if m == 1:
+        continue
+    for k in ("nominal", "min"):
+        e = x.find(k)
+        if e is not None and int(e.text) > 0:
+            e.text = str(max(1, round(int(e.text) * m)))
+    n += 1
+t.write(f, encoding="UTF-8", xml_declaration=True)
+print("  Items changed:", n)
+PY
+  systemctl start dayz
+  ok "The new loot appears gradually across the map."
+}
+
+cmd_admin() {
+  installed
+  [[ "${1:-}" =~ ^7656[0-9]{13}$ || "${1:-}" =~ ^[A-Za-z0-9_=-]{40,50}$ ]] \
+    || die "Usage: sudo dayzctl admin STEAMID64 (17 digits), or the GUID created by COT"
+  systemctl stop dayz
+  write_admin "$1"
+  systemctl start dayz
+  ok "Admin rights granted. In game: End, then Y."
+}
+
+cmd_backup() {
+  installed
+  install -d -m 700 "$BACKUPS"
+  exec 9>/run/lock/dayzctl-backup.lock
+  flock -n 9 || die "A backup is already running."
+  local running=0 f
+  umask 077
+  f=$BACKUPS/dayz-$(date +%F-%H%M%S).tar.gz
+  while [ -e "$f" ]; do sleep 1; f=$BACKUPS/dayz-$(date +%F-%H%M%S).tar.gz; done
+  if systemctl is-active --quiet dayz; then running=1; systemctl stop dayz; fi
+  if ! tar czf "$f.tmp" -C "$S" serverDZ.cfg start.sh mpmissions profiles; then
+    rm -f "$f.tmp"
+    [ "$running" -eq 0 ] || systemctl start dayz
+    die "Backup failed."
+  fi
+  mv "$f.tmp" "$f"
+  [ "$running" -eq 0 ] || systemctl start dayz
+  find "$BACKUPS" -name 'dayz-*.tar.gz' -mtime +14 -delete
+  ok "Backup: $f"
+}
+
+cmd_restore() {
+  installed
+  local f=${1:-}
+  if [ -z "$f" ]; then
+    echo "Available backups:"
+    ls -1 "$BACKUPS" 2>/dev/null || true
+    die "Usage: sudo dayzctl restore BACKUP_NAME"
+  fi
+  f=$BACKUPS/$(basename "$f")
+  [ -f "$f" ] || die "Backup not found: $f"
+  tar tzf "$f" >/dev/null || die "Damaged archive: $f"
+  ask_yes "Replace the current world and settings with $(basename "$f")?" || exit 0
+  systemctl stop dayz
+  local d
+  for d in mpmissions profiles; do
+    rm -rf "${S:?}/$d.before"
+    [ ! -e "$S/$d" ] || mv "$S/$d" "$S/$d.before"
+  done
+  tar xpzf "$f" -C "$S"
+  systemctl start dayz
+  ok "Restored. The previous state is kept in $S/*.before"
+}
+
+cmd_update() {
+  installed
+  cmd_backup
+  say "Update"
+  ask_login
+  systemctl stop dayz
+  local sum_before sum_after types=$MISSION/db/types.xml
+  sum_before=$(sha256sum "$types")
+  as_dayz cp -p "$S/serverDZ.cfg" "$S/serverDZ.cfg.before"
+  ARGS=()
+  if has_mods; then mods_args; fi
+  steam_dl +app_update 223350 "${ARGS[@]}"
+  as_dayz cp -p "$S/serverDZ.cfg.before" "$S/serverDZ.cfg"
+  if has_mods; then copy_keys; tune_gameplay; fi
+  sum_after=$(sha256sum "$types")
+  if [ "$sum_before" != "$sum_after" ]; then
+    as_dayz rm -f "$types.orig"
+    warn "The update replaced the loot table: run sudo dayzctl loot again if you had changed it."
+  fi
+  systemctl start dayz
+  wait_server || true
+}
+
+usage() {
+  banner
+  cat <<EOF
+
+  ${B}Usage: sudo dayzctl COMMAND${R}
+
+  ${ORG}install${R}            Guided installation
+  ${ORG}info${R}               Address and password to send to friends
+  ${ORG}status${R}             Server state, memory, disk
+  ${ORG}config${R}             Name, players, password, day/night, view
+  ${ORG}mods${R}               AI survivors and admin tools
+  ${ORG}loot${R}               More or less loot, by category
+  ${ORG}admin${R} STEAMID64    Grant in-game admin rights
+  ${ORG}start | stop | restart | logs${R}
+  ${ORG}backup${R}             Back up now (automatic every night at 5 AM)
+  ${ORG}restore${R} FILE       Go back to a backup
+  ${ORG}update${R}             Update the game and mods
+EOF
+}
+
+main() {
+  local c=${1:-help}
+  case "$c" in help|-h|--help) usage; return ;; version|--version) echo "$VERSION"; return ;; esac
+  [ "$(id -u)" -eq 0 ] || die "Use sudo: sudo dayzctl $c"
+  shift
+  case "$c" in
+    install|config|mods|loot|info|status|backup|update) "cmd_$c" ;;
+    admin|restore) "cmd_$c" "${1:-}" ;;
+    start|stop|restart) installed; systemctl "$c" dayz; ok "dayz: $c" ;;
+    logs) installed; journalctl -u dayz -n 50 -f ;;
+    *) usage; die "Unknown command: $c" ;;
+  esac
+}
+
+main "$@"
