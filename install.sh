@@ -2,7 +2,7 @@
 # One-line installer:
 #   curl -fsSL https://raw.githubusercontent.com/CyberFlooD/dayz-pve-ubuntu/main/install.sh | sudo bash
 # Downloads dayzctl, checks it, installs it, then starts the guided setup.
-# Pinned version: curl ... | sudo DAYZ_REF=v1.0.0 bash
+# Pinned version: curl ... | sudo DAYZ_REF=v1.1.0 bash
 set -euo pipefail
 
 main() {

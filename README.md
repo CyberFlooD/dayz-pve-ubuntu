@@ -44,7 +44,7 @@ sudo ./dayzctl install
 To use a pinned version instead of the latest one:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CyberFlooD/dayz-pve-ubuntu/v1.0.0/install.sh | sudo DAYZ_REF=v1.0.0 bash
+curl -fsSL https://raw.githubusercontent.com/CyberFlooD/dayz-pve-ubuntu/v1.1.0/install.sh | sudo DAYZ_REF=v1.1.0 bash
 ```
 </details>
 
